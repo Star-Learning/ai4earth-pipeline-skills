@@ -72,13 +72,20 @@ preds/test_pred.npy
 preds/test_true.npy
 ```
 
-Expected shape:
+Expected shape (depends on `data_type`):
 
 ```text
+# Graph mode
 val_pred:  [B_val,  L_out, N, C_y]
 val_true:  [B_val,  L_out, N, C_y]
 test_pred: [B_test, L_out, N, C_y]
 test_true: [B_test, L_out, N, C_y]
+
+# Grid mode
+val_pred:  [B_val,  L_out, C_y, H, W]
+val_true:  [B_val,  L_out, C_y, H, W]
+test_pred: [B_test, L_out, C_y, H, W]
+test_true: [B_test, L_out, C_y, H, W]
 ```
 
 ---
@@ -91,7 +98,8 @@ Save:
 figures/loss_curve.png
 figures/metric_curve.png
 figures/prediction_vs_truth_static.png
-figures/node_result_visualization.png
+figures/node_result_visualization.png   # graph mode only
+figures/grid_result_visualization.png   # grid mode only
 ```
 
 Also save user-facing copies to:
@@ -106,12 +114,18 @@ visual/
 
 The GIF shows a three-panel comparison: input sequence → ground truth output → model prediction, all animating over time. The user can visually assess whether the model's predictions align with the actual targets given the input context.
 
-Input:
+Input (shapes depend on `data_type`):
 
 ```text
+# Graph mode
 x_input: [B, L_in,  N, C_x]    # model input
 y_true:  [B, L_out, N, C_y]    # ground truth output
 y_pred:  [B, L_out, N, C_y]    # model prediction
+
+# Grid mode
+x_input: [B, L_in,  C_x, H, W]    # model input
+y_true:  [B, L_out, C_y, H, W]    # ground truth output
+y_pred:  [B, L_out, C_y, H, W]    # model prediction
 ```
 
 Layout per frame:
@@ -157,11 +171,11 @@ Do not generate a GIF until `gif_num_timestamps` is set.
 
 ---
 
-## Node Visualization
+## Spatial Visualization
 
-Node visualization is **coordinate-aware**. The visualization pipeline must detect whether `node_meta.npy` exists in `data_tar/` and whether it contains valid coordinate data.
+Spatial visualization depends on `data_type`. The pipeline must branch at runtime based on `schema.data_type`.
 
-### Mode 1: With Coordinates (node_meta.npy exists with lat/lon or x/y)
+### Graph Mode: With Coordinates (node_meta.npy exists with lat/lon or x/y)
 
 Generate a spatial node map using:
 
@@ -170,7 +184,7 @@ Generate a spatial node map using:
 
 The spatial map colors each node by prediction error or predicted value.
 
-### Mode 2: Without Coordinates
+### Graph Mode: Without Coordinates
 
 If `node_meta.npy` is missing or contains no coordinate columns, use one of:
 
@@ -179,6 +193,15 @@ If `node_meta.npy` is missing or contains no coordinate columns, use one of:
 2. node index heatmap (x-axis = time steps, y-axis = node index, color = value)
 3. graph layout visualization (e.g., spring layout on adjacency / edge_index)
 ```
+
+### Grid Mode: Frame Snapshots
+
+For grid data, there are no nodes or coordinates. Render prediction frames as image panels:
+
+- Use matplotlib `imshow` to display each channel as a 2D image with colorbar.
+- Arrange multiple timesteps in a grid layout (rows = timesteps, columns = channels).
+- For comparison: show input, ground truth, and prediction side by side.
+- Save to `visual/` and `figures/`.
 
 ### Implementation Rule
 
@@ -201,9 +224,12 @@ else:
 
 Do not invent coordinates. If coordinates are absent, always use Mode 2.
 
-### GIF Node Visualization
+### GIF Rendering
 
-The prediction comparison GIF and input-target review GIF must also respect the coordinate mode. With coordinates, the GIF should render node maps for each frame. Without coordinates, use heatmap frames.
+The prediction comparison GIF and input-target review GIF must respect the data type:
+
+- **Graph mode**: render node maps for each frame if coordinates available; otherwise heatmaps.
+- **Grid mode**: render image frame panels for each timestep using imshow.
 
 ---
 
@@ -236,4 +262,5 @@ Stage 6 is complete when:
 3. metrics are computed;
 4. static figures are generated;
 5. prediction comparison GIF is generated or the user is asked for `gif_num_timestamps`;
-6. output directory is summarized.
+6. output directory is summarized;
+7. visualization matches data_type (node_map for graph, grid_frame for grid).

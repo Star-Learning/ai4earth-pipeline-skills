@@ -9,14 +9,14 @@ This is the entry point of the skill. The agent must follow the steps below in o
 Start by explaining what this skill does and the workflow ahead. Say something like:
 
 ```text
-I'll help you build a complete graph spatiotemporal forecasting project. The workflow has 6 stages:
+I'll help you build a complete spatiotemporal forecasting project. The workflow has 6 stages:
 
-1. Data Discovery — I'll scan your raw data, infer the schema (time column, node column, features, targets, coordinates), and confirm the train/validation/test split policy with you.
+1. Data Discovery — I'll scan your raw data, detect whether it's graph-structured (nodes) or grid-structured (raster), infer the schema, and confirm the prediction target and split policy with you.
 2. Code Generation — I'll generate a complete Python project codebase with models, data pipeline, and visualization, all pre-configured for your data schema.
 3. Data Processing — I'll canonicalize the raw data, apply scaling, generate sliding windows in streaming mode (no memory explosion), and show you a data quality review before training.
 4. Model Training — You configure training parameters (model, epochs, learning rate), then launch training.
 5. Training Monitoring — I'll monitor training logs, check loss curves, and diagnose issues.
-6. Evaluation & Visualization — I'll run predictions, compute metrics, and generate figures and GIFs.
+6. Evaluation & Visualization — I'll run predictions, compute metrics, and generate comparison figures and GIFs.
 
 First, I need your raw data to get started.
 ```
@@ -27,7 +27,7 @@ Then ask:
 
 ```text
 Please provide the path to your raw data directory.
-The data should contain spatiotemporal records with time and node columns.
+The data should contain spatiotemporal records with a time dimension and spatial dimensions (nodes or grid).
 ```
 
 Once the user provides the path, proceed to Stage 1 (Data Discovery).
@@ -40,13 +40,13 @@ The following sections provide technical context for the agent throughout all st
 
 ### 2.1 Task Definition
 
-The canonical forecasting problem is:
+The skill supports two data types: **graph** (node-based) and **grid** (raster-based).
 
 ```text
-historical graph time series  ->  future graph time series
+historical spatiotemporal series  ->  future spatiotemporal series
 ```
 
-Canonical shape:
+#### Graph Mode [T, N, C]
 
 ```text
 X:      [T, N, C]
@@ -68,7 +68,25 @@ Where:
 | `L_out` | forecasting horizon |
 | `B` | batch size |
 
-Graph information is optional:
+#### Grid Mode [T, C, H, W]
+
+```text
+X:      [T, C, H, W]
+x:      [B, L_in,  C_x, H, W]
+y:      [B, L_out, C_y, H, W]
+y_hat:  [B, L_out, C_y, H, W]
+```
+
+Additional symbols:
+
+| Symbol | Meaning |
+|---|---|
+| `H` | grid height (rows) |
+| `W` | grid width (columns) |
+| `C_x` | number of input channels |
+| `C_y` | number of target channels |
+
+#### Graph-Specific Information (graph mode only)
 
 ```text
 adj:        [N, N]
@@ -77,11 +95,11 @@ edge_attr:  [E, C_e] optional
 node_meta:  [N, C_s] optional
 ```
 
-If node coordinates (latitude/longitude or x/y) are available, they must be stored in `node_meta.npy` as `[N, 2]`. The profiler must detect lat/lon columns in raw data and extract them during canonicalization. If coordinates are unavailable, the visualization falls back to node-index heatmaps or selected-node line plots.
+If node coordinates (latitude/longitude or x/y) are available, they must be stored in `node_meta.npy` as `[N, 2]`. The profiler must detect lat/lon columns in raw data and extract them during canonicalization. If coordinates are unavailable, the visualization falls back to node-index heatmaps or selected-node line plots. Grid data has no graph structure — these files are not generated.
 
 Do not introduce mask logic unless the user explicitly asks for missing-data-aware training or masked metrics.
 
-The default task is **node / graph spatiotemporal forecasting**. Do not assume the nodes are stations. A node may be any spatial unit, sensor, region, road segment, grid cell treated as a node, location entity, or spatial object. Grid/raster forecasting is outside the default scope.
+The skill detects the data type automatically during profiling. For graph mode, nodes may be any spatial unit (sensor, region, road segment, grid cell treated as a node, etc.). Do not assume nodes are physical stations.
 
 A mandatory **data quality review gate** must be inserted between Stage 3 and Stage 4. After data has been processed into train / validation / test splits, the agent must show the user basic data checks, feature mean and standard deviation, and input-target GIF visualizations. Training must not start until the user confirms that the processed data looks correct.
 
@@ -233,11 +251,31 @@ data_review:
 
 The agent must ask the user before proceeding in the following cases.
 
-### 4.1 Schema Confirmation
+### 4.1 Data Type and Schema Confirmation
 
-Ask if the time column, node column, feature columns, or target columns are ambiguous.
+First, confirm the data type. After profiling, report:
 
-Example question:
+```text
+I detected the following structure:
+- Data type: graph ([T, N, C])  or  grid ([T, C, H, W])
+- Time steps: T = ...
+- Spatial dimension: N = ... (graph)  or  H x W = ... (grid)
+- Channels/variables: ...
+```
+
+Then ask the user to confirm or correct the data type. Once confirmed, **ask the user to specify the prediction target**:
+
+```text
+The data has these channels/variables:
+  [list all columns/channels with names/indices]
+
+Which ones should the model predict?
+(For example: "temp" for graph data, or "channel 0" for grid data)
+```
+
+The user's answer determines `target_cols`/`target_channels`. The remaining channels become `feature_cols`/`input_channels`.
+
+For graph data, also confirm node columns and coordinate columns if applicable. Example:
 
 ```text
 I detected the following candidate schema:
@@ -245,8 +283,9 @@ I detected the following candidate schema:
 - node column: node_id
 - feature columns: temp, humidity, wind_speed
 - target columns: temp
+- coordinate columns: lat, lon
 
-Please confirm whether this is correct, or provide the correct columns.
+Please confirm whether this is correct.
 ```
 
 ### 4.2 Split Confirmation
@@ -333,14 +372,16 @@ codes/
     │   │   ├── README.md
     │   │   └── (symlinks or copies of user raw files)
     │   ├── data_tar/
-    │   │   ├── data.npy
-    │   │   ├── data.zarr/
-    │   │   ├── adj.npy
-    │   │   ├── edge_index.npy
+    │   │   ├── data.npy               # canonical data (shape depends on data_type)
+    │   │   ├── data.zarr/             # chunked alternative for large data
+    │   │   │                            # graph: [T, N, C]; grid: [T, C, H, W]
     │   │   ├── timestamps.npy
-    │   │   ├── node_ids.npy
-    │   │   ├── node_meta.npy           # [N, 2] lat/lon or x/y if available
     │   │   ├── feature_names.json
+    │   │   ├── node_ids.npy           # graph only
+    │   │   ├── node_meta.npy          # [N, 2] — graph only, coordinates if available
+    │   │   ├── adj.npy                # graph only
+    │   │   ├── edge_index.npy         # graph only
+    │   │   ├── schema.json            # includes data_type field
     │   │   ├── schema.json
     │   │   ├── profile_report.json
     │   │   ├── split_plan.json
@@ -349,7 +390,8 @@ codes/
     │   └── data_splits/
     │       ├── train/
     │       │   ├── manifest.json          # sharded_npz metadata (num_shards, shard_size, shapes)
-    │       │   ├── shard_00000.npz        # x: [B, L_in, N, C_x], y: [B, L_out, N, C_y]
+    │       │   ├── shard_00000.npz        # graph: x[B,L_in,N,C_x] y[B,L_out,N,C_y]
+    │       │                          # grid:  x[B,L_in,C_x,H,W] y[B,L_out,C_y,H,W]
     │       │   ├── shard_00001.npz
     │       │   └── ...
     │       ├── val/
@@ -522,14 +564,16 @@ visual/
   val_comparison.gif
   test_comparison.gif
   prediction_vs_truth.png
-  node_result_map.png
+  node_result_map.png           # graph mode only
+  grid_frame_snapshots.png      # grid mode only
 
 figures/
   loss_curve.png
   metric_curve.png
   prediction_vs_truth_static.png
   comparison.gif
-  node_result_visualization.png
+  node_result_visualization.png  # graph mode only
+  grid_result_visualization.png  # grid mode only
 
 config_snapshot/
   data.yaml
@@ -540,19 +584,20 @@ config_snapshot/
 
 ## 7. Model Scope
 
-Default models:
+Models are selected based on `data_type`:
 
-```text
-src/models/transformer.py
-src/models/convlstm.py
-```
+| data_type | Available models | File |
+|---|---|---|
+| `graph` | `transformer`, `convlstm` | `transformer.py`, `convlstm.py` |
+| `grid` | `convlstm2d`, `cnn_lstm` | `convlstm2d.py`, `cnn_lstm.py` |
 
 Rules:
 
 - One model per file.
 - Do not put multiple unrelated models in one file.
-- Use `src/models/registry.py` for model selection.
-- Every model must expose the same forward interface:
+- Use `src/models/registry.py` for model selection. The registry must reject graph models for grid data and vice versa.
+
+### Graph Model Forward Interface
 
 ```python
 def forward(self, x, adj=None, edge_index=None, node_features=None, time_features=None):
@@ -565,7 +610,19 @@ def forward(self, x, adj=None, edge_index=None, node_features=None, time_feature
 
 `convlstm.py` should implement a graph/node-oriented ConvLSTM-style forecaster, not a raster/grid ConvLSTM.
 
----
+### Grid Model Forward Interface
+
+```python
+def forward(self, x):
+    """
+    x: [B, L_in, C_x, H, W]
+    return:
+        y_hat: [B, L_out, C_y, H, W]
+    """
+```
+
+`convlstm2d.py` implements a spatiotemporal ConvLSTM with 2D convolutions over H×W grids.
+`cnn_lstm.py` implements a CNN encoder + LSTM forecaster for grid data.
 
 ## 8. Data Split Storage Contract
 
@@ -600,8 +657,8 @@ Generated by the streaming sliding window algorithm: canonical data is read in o
 ```text
 Shard file format:
   shard_XXXXX.npz
-    x: [B_shard, L_in, N, C_x]
-    y: [B_shard, L_out, N, C_y]
+    Graph: x [B_shard, L_in, N, C_x]  y [B_shard, L_out, N, C_y]
+    Grid:  x [B_shard, L_in, C_x, H, W]  y [B_shard, L_out, C_y, H, W]
 ```
 
 Example `manifest.json`:
@@ -613,8 +670,8 @@ Example `manifest.json`:
   "num_shards": 42,
   "shard_size": 4096,
   "last_shard_size": 2731,
-  "x_shape": [174483, 12, 64, 3],
-  "y_shape": [174483, 12, 64, 1],
+  "x_shape": [174483, 12, 64, 3],   # graph: [total, L_in, N, C_x]  grid: [total, L_in, C_x, H, W]
+  "y_shape": [174483, 12, 64, 1],   # graph: [total, L_out, N, C_y]  grid: [total, L_out, C_y, H, W]
   "dtype": "float32",
   "shard_pattern": "shard_*.npz"
 }
@@ -630,8 +687,8 @@ The `lazy_index` backend avoids duplicating canonical data into each split. Inst
   "backend": "lazy_index",
   "canonical_source": "../data_tar/data.zarr",
   "indices_path": "indices.npy",
-  "x_shape": [1000, 12, 50, 3],
-  "y_shape": [1000, 12, 50, 1],
+  "x_shape": [1000, 12, 50, 3],   # graph: [total, L_in, N, C_x]  grid: [total, L_in, C_x, H, W]
+  "y_shape": [1000, 12, 50, 1],   # graph: [total, L_out, N, C_y]  grid: [total, L_out, C_y, H, W]
   "dtype": "float32"
 }
 ```
@@ -655,8 +712,10 @@ The generated project must contain unit tests for:
 - preprocessing
 - sliding-window generation
 - dataset loading
-- Transformer forward pass
-- ConvLSTM forward pass
+- Transformer forward pass (graph)
+- ConvLSTM forward pass (graph)
+- ConvLSTM2D forward pass (grid)
+- CNN-LSTM forward pass (grid)
 - one training step
 - metrics
 - GIF visualization

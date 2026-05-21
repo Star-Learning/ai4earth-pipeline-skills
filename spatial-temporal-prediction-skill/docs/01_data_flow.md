@@ -21,7 +21,17 @@ The raw data path was provided in the First Interaction step. During Stage 1 the
 
 ### Step 1: Discover and Profile
 
-List files in the raw data directory, identify candidates (`.npy`, `.csv`, `.parquet`, `.hdf5`, `.nc`, `.zarr`). For each candidate inspect: shape, columns, time range, temporal frequency, unique node count, missing values, coordinate columns (lat/lon or x/y), graph files (adj, edge_index).
+List files in the raw data directory, identify candidates (`.npy`, `.csv`, `.parquet`, `.hdf5`, `.nc`, `.zarr`). For each candidate inspect: shape, columns, time range, temporal frequency, missing values, coordinate columns.
+
+**Detect data type:**
+
+| Shape | Data Type | Description |
+|---|---|---|
+| 4D `(T, C, H, W)` | `grid` | Gridded/raster data (e.g., weather reanalysis, satellite imagery) |
+| 3D+node_col `(T, N, C)` | `graph` | Node-based data (e.g., sensors, stations, administrative units) |
+
+- For **grid** data: record `H` (height), `W` (width), `C` (channels). No graph artifacts (adj, edge_index, node_ids).
+- For **graph** data: record `N` (node count). Detect node column, coordinate columns (lat/lon or x/y), and graph files (adj, edge_index) if available.
 
 Save findings:
 
@@ -35,15 +45,29 @@ Infer candidate schema:
 
 | Field | Description |
 |---|---|
+| `data_type` | `"graph"` or `"grid"` — detected during profiling |
 | `time_col` | timestamp column name |
-| `node_col` | node identifier column |
-| `feature_cols` | input variable columns |
-| `target_cols` | target variable columns |
-| `lat_col` / `lon_col` | coordinate columns (if available) |
+| `node_col` | node identifier column (graph only) |
+| `feature_cols` | input variable columns / channels |
+| `target_cols` | target variable columns / channels |
+| `lat_col` / `lon_col` | coordinate columns (graph only, if available) |
 
-Supported data layouts: `[T, N, C]` tensor, long table (`timestamp, node, feat, ...`), wide table (node-named columns), or multi-dim scientific formats.
+Supported data layouts: `[T, N, C]` tensor (graph), `[T, C, H, W]` tensor (grid), long table (`timestamp, node, feat, ...`), wide table (node-named columns), or multi-dim scientific formats.
 
-Ask the user to confirm the schema. Then always ask how to split train/val/test:
+**Ask the user to specify the prediction target.** After profiling, list all available channels/variables and ask:
+
+```text
+The data has these channels/variables:
+  [list all columns/channels with names/indices]
+
+Which ones should the model predict?
+```
+
+The answer determines `target_cols`. Remaining channels become `feature_cols`.
+
+Then ask the user to confirm the full schema. For graph data, also confirm node and coordinate columns.
+
+Finally, always ask how to split train/val/test:
 
 ```text
 Options: official splits, temporal ratio, year range, exact dates, external indices, custom rule.
@@ -70,23 +94,33 @@ Stage 1 is complete when: schema confirmed, split plan confirmed, both saved to 
 
 **Cache check** (`run_preprocess.sh`): Compute hash of (raw_dir, schema, split policy, window params, normalization, storage backend, shard_size, transforms). If HIT, skip processing and reuse existing `data_tar/` + `data_splits/`.
 
-**Canonicalize**: Read raw data in chunks (not full `[T,N,C]`), write to:
+**Canonicalize**: Read raw data in chunks, write to canonical format.
+
+The output depends on `data_type`:
+
+- **Graph** (`[T, N, C]`): chunk along T axis, write `[T, N, C]`. Extract node_ids and node_meta if available.
+- **Grid** (`[T, C, H, W]`): chunk along T axis, write `[T, C, H, W]`. No graph artifacts.
 
 ```text
 data/data_tar/data.zarr/        # chunked along T axis
 data/data_tar/timestamps.npy
-data/data_tar/node_ids.npy
 data/data_tar/feature_names.json
-data/data_tar/node_meta.npy     # [N, 2] if coordinates available
+data/data_tar/node_ids.npy       # graph only
+data/data_tar/node_meta.npy      # [N, 2] — graph only, coordinates if available
 ```
 
-For large data, always use zarr with chunking (e.g., `chunks=(1024, N, C)`).
+For large data, always use zarr with chunking (e.g., `chunks=(1024, N, C)` for graph, `chunks=(1024, C, H, W)` for grid).
 
 ### Step 4: Transform and Scale
 
 **Optional transforms** (if enabled in `configs/data.yaml`): outlier clipping, NaN interpolation — applied via `compose()` pipeline before scaling.
 
-**Scaling** (`run_preprocess.sh`): Fit scaler on training portion only, using chunked/incremental methods (Welford's algorithm or random-sample estimation). Never load the full training set into memory. Save:
+**Scaling** (`run_preprocess.sh`): Fit scaler on training portion only, using chunked/incremental methods (Welford's algorithm or random-sample estimation). Never load the full training set into memory.
+
+- **Graph**: compute per-node per-channel mean/std over `[T, N, C]`, producing `[N, C]` statistics.
+- **Grid**: compute per-channel mean/std over `[T, C, H, W]`, producing `[C]` statistics (per-channel, spatial dimensions pooled).
+
+Save:
 
 ```text
 data/data_tar/scaler.npz
@@ -105,8 +139,12 @@ chunk_size = chunk_step + L_in + L_out
 for chunk_start in range(start, end - L_in - L_out + 1, chunk_step):
     chunk = data[chunk_start : min(chunk_start + chunk_size, end)]
     for t in range(0, len(chunk) - L_in - L_out + 1, stride):
-        x = chunk[t:t+L_in,  :, input_channels]
-        y = chunk[t+L_in:t+L_in+L_out, :, target_channels]
+        if data_type == "graph":
+            x = chunk[t:t+L_in,  :, input_channels]    # [L_in, N, C_x]
+            y = chunk[t+L_in:t+L_in+L_out, :, target_channels]  # [L_out, N, C_y]
+        elif data_type == "grid":
+            x = chunk[t:t+L_in,  input_channels, :, :]  # [L_in, C_x, H, W]
+            y = chunk[t+L_in:t+L_in+L_out, target_channels, :, :]  # [L_out, C_y, H, W]
         buffer.append((x, y))
         if len(buffer) >= shard_size:
             write_shard(split, shard_idx, buffer)
@@ -116,13 +154,14 @@ write_shard(split, shard_idx, buffer)  # flush remaining
 write_manifest(split, total_samples, shard_idx, shard_size)
 ```
 
-Memory bound rule: `chunk_size × N × C × 4 < 2 GB`. For very large N, reduce `shard_size` or use `lazy_index` backend.
+Memory bound rule: `chunk_size × spatial_dim × channels × 4 < 2 GB` (where spatial_dim = N for graph, H×W for grid). For very large data, reduce `shard_size` or use `lazy_index` backend.
 
-**Output** per split:
+**Output** per split (shapes depend on `data_type`):
 
 ```text
 data_splits/{split}/
-  shard_00000.npz    # x: [B_shard, L_in, N, C_x], y: [B_shard, L_out, N, C_y]
+  shard_00000.npz    # graph: x[B,L_in,N,C_x] y[B,L_out,N,C_y]
+                     # grid:  x[B,L_in,C_x,H,W] y[B,L_out,C_y,H,W]
   shard_00001.npz    ...
   manifest.json      # {split, backend, num_shards, shard_size, x_shape, y_shape, ...}
 ```
@@ -155,7 +194,12 @@ reports/data_quality/val_input_target_review.gif
 reports/data_quality/test_input_target_review.gif
 ```
 
-Coordinate-aware rendering: if `node_meta.npy` exists, draw spatial node maps; otherwise heatmaps.
+Coordinate-aware rendering depends on `data_type`:
+
+- **Graph**: if `node_meta.npy` exists, draw spatial node maps; otherwise heatmaps or selected-node line plots.
+- **Grid**: render frames as image snapshots (matplotlib imshow) with colorbars.
+
+All visualizations are saved under `reports/data_quality/`.
 
 **Mandatory user confirmation**: Show shapes, statistics, and GIF paths. Ask:
 

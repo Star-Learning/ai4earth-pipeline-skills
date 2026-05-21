@@ -32,6 +32,7 @@ Controls:
 
 ```text
 dataset name
+data type (graph / grid)
 raw data directory
 canonical data directory
 split directory
@@ -43,7 +44,7 @@ input channels
 target channels
 storage backend
 normalization
-graph file paths
+graph file paths (graph mode only)
 ```
 
 ### `configs/train.yaml`
@@ -75,7 +76,9 @@ Before training, tell the user:
 ```text
 You can set the main training parameters in configs/train.yaml:
 
-- model.name: transformer or convlstm
+- model.name: depends on data_type
+  - graph: transformer, convlstm
+  - grid:  convlstm2d, cnn_lstm
 - train.epochs
 - train.batch_size
 - train.learning_rate
@@ -109,6 +112,7 @@ bash runner/run_validate_config.sh
 This cross-checks `configs/data.yaml` and `configs/train.yaml`:
 - window.input_channels matches model.input_dim
 - window.target_channels matches model.output_dim
+- model selection matches data_type (graph models for graph data, grid models for grid data)
 - storage backend is valid
 - data_review.confirmed is true
 
@@ -233,7 +237,7 @@ The training code must:
 4. set random seed;
 5. build dataset and dataloader from `manifest.json`;
 6. build model from registry;
-7. check input and output shapes;
+7. check input and output shapes (graph: [B,L_in,N,C_x]/[B,L_out,N,C_y]; grid: [B,L_in,C_x,H,W]/[B,L_out,C_y,H,W]);
 8. run training;
 9. run validation each epoch;
 10. compute and record training loss every epoch;
@@ -267,7 +271,7 @@ After training is launched, monitor these aspects:
 
 Log should contain: `config loaded`, `dataset loaded`, `model initialized`, `training started`, `epoch 1 started`.
 
-If training fails before epoch 1, check: config paths, missing `manifest.json`, tensor shape errors, graph-node mismatch, CUDA errors, missing packages.
+If training fails before epoch 1, check: config paths, missing `manifest.json`, tensor shape errors, graph-node mismatch (graph mode), grid H/W mismatch (grid mode), CUDA errors, missing packages, data_type/model mismatch.
 
 ### 2. Loss Validity
 
@@ -285,7 +289,7 @@ Fixes: lower learning rate, enable gradient clipping, check normalization/target
 
 Normal: `train_loss` decreases early, `val_loss` decreases or stabilizes.
 
-**Loss not decreasing**: LR too low/high, model too small, wrong target, data not normalized, bad window config.
+**Loss not decreasing**: LR too low/high, model too small, wrong target, data not normalized, bad window config, data_type/model mismatch (e.g., using graph model on grid data).
 
 **Training loss decreases but validation loss increases**: overfitting, distribution shift. Fixes: increase dropout, reduce model size, use weight decay, early stopping, add more data.
 

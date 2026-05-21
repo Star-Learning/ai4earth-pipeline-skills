@@ -11,13 +11,18 @@ This stage runs after Stage 1 (Data Discovery), so the schema and split policy a
 ## Preliminary Note: Schema Is Already Known
 
 By this stage, the user has already:
+- confirmed the data type (`schema.data_type`: `"graph"` or `"grid"`);
 - confirmed the data schema (time_col, node_col, feature_cols, target_cols, lat_col, lon_col);
+- confirmed the prediction target;
 - confirmed the split policy;
 - saved `schema.json` and `split_plan.json` to `data/data_tar/`.
 
 The agent must read these files and generate `configs/data.yaml` with the confirmed values already filled in. Do not ask the user to re-confirm.
 
----
+**The `data_type` field determines what code to generate:**
+- `data_type: "graph"` — generate graph models (`transformer.py`, `convlstm.py`), graph data modules (`adj`, `edge_index`, `node_meta`), and coordinate-aware visualization (`node_map.py`).
+- `data_type: "grid"` — generate grid models (`convlstm2d.py`, `cnn_lstm.py`), grid data modules (no graph artifacts), and grid visualization (`grid_frame.py`).
+- For both: shared modules (engine, utils, runners) are the same.
 
 ## Project Output Location
 
@@ -141,20 +146,26 @@ Create:
 src/models/
 ├── __init__.py
 ├── registry.py
-├── transformer.py
-└── convlstm.py
+├── transformer.py           # graph: TransformerForecaster
+├── convlstm.py              # graph: GraphConvLSTMForecaster
+├── convlstm2d.py            # grid: spatiotemporal ConvLSTM with 2D convolutions
+└── cnn_lstm.py              # grid: CNN encoder + LSTM forecaster
 ```
 
 Rules:
 
 - One file is one model.
 - Do not put multiple unrelated models in one file.
-- `transformer.py` implements `TransformerForecaster`.
-- `convlstm.py` implements `GraphConvLSTMForecaster`.
-- `convlstm.py` is graph/node-oriented, not grid/raster ConvLSTM.
-- Model selection is handled by `registry.py`.
+- `transformer.py` implements `TransformerForecaster` for graph data `[B, L_in, N, C_x]`.
+- `convlstm.py` implements `GraphConvLSTMForecaster` (graph/node-oriented, not raster ConvLSTM).
+- `convlstm2d.py` implements `ConvLSTM2DForecaster` for grid data `[B, L_in, C_x, H, W]`.
+- `cnn_lstm.py` implements `CNNLSTMForecaster` for grid data `[B, L_in, C_x, H, W]`.
+- Model selection is handled by `registry.py`. The registry must:
+  - Accept a `data_type` parameter.
+  - Return only graph models for `data_type="graph"` and grid models for `data_type="grid"`.
+  - Reject mismatched model/data_type combinations with a clear error.
 
-Required forward interface:
+### Graph Model Forward Interface
 
 ```python
 def forward(self, x, adj=None, edge_index=None, node_features=None, time_features=None):
@@ -162,6 +173,17 @@ def forward(self, x, adj=None, edge_index=None, node_features=None, time_feature
     x: [B, L_in, N, C_x]
     return:
         y_hat: [B, L_out, N, C_y]
+    """
+```
+
+### Grid Model Forward Interface
+
+```python
+def forward(self, x):
+    """
+    x: [B, L_in, C_x, H, W]
+    return:
+        y_hat: [B, L_out, C_y, H, W]
     """
 ```
 
@@ -206,7 +228,8 @@ src/visualization/
 ├── prediction_plot.py
 ├── gif.py
 ├── input_target_gif.py
-└── node_map.py
+├── node_map.py               # graph mode: coordinate-aware node maps
+└── grid_frame.py             # grid mode: image frame snapshots
 ```
 
 Requirements:
@@ -215,14 +238,18 @@ Requirements:
 - `prediction_plot.py`: static comparison plot (input | ground truth | prediction).
 - `gif.py`: three-panel comparison GIF (input | ground truth | prediction) after model inference.
 - `input_target_gif.py`: side-by-side comparison GIF (input frames vs target frames) for processed-data review before training.
-- `node_map.py`: node-level result visualization.
+- `node_map.py`: node-level result visualization (graph mode only).
 
-Crucially, `node_map.py` must detect whether node coordinates are available:
+- `grid_frame.py`: frame-level visualization (grid mode only): render channel snapshots as image panels using matplotlib imshow.
+
+Crucially, `node_map.py` is used only in **graph mode**. It must detect whether node coordinates are available:
 
 1. **With coordinates** (`node_meta.npy` has lat/lon or x/y): render spatial node maps using matplotlib scatter or Cartopy if installed. If Cartopy is not installed, fall back to scatter-plot with equal aspect ratio.
 2. **Without coordinates**: fall back to node-index heatmaps, line plots of selected top-error nodes, or graph-layout-based positioning (e.g., spring layout on adjacency/edge_index).
 
 Do not invent coordinates. If coordinates are absent, always fall back to the no-coordinate mode.
+
+In **grid mode**, `grid_frame.py` renders predictions as image frames: each channel is displayed as a matplotlib imshow panel with colorbar, and multiple timesteps are arranged in a grid layout.
 
 Comparison GIF input:
 
@@ -313,7 +340,9 @@ tests/
 ├── test_window.py
 ├── test_dataset.py
 ├── test_transformer.py
-├── test_convlstm.py
+├── test_convlstm.py                 # graph model
+├── test_convlstm2d.py               # grid model
+├── test_cnn_lstm.py                 # grid model
 ├── test_train_step.py
 ├── test_metrics.py
 ├── test_cache.py
@@ -334,7 +363,7 @@ Stage 2 is complete only when:
 1. the full project structure exists;
 2. `configs/data.yaml` is generated with the confirmed schema and split policy from Stage 1;
 3. `configs/train.yaml` is generated with default training parameters;
-4. two models are implemented;
+4. two models per data_type are implemented (transformer + convlstm for graph; convlstm2d + cnn_lstm for grid);
 5. all runner scripts exist, including `run_validate_config.sh`;
 6. `scripts/preprocess.py` implements the full data processing orchestration (canonicalize → preprocess → scale → window → shard);
 7. all `src/` modules are implemented with clear shape contracts;
